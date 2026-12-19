@@ -514,6 +514,7 @@ public sealed class ReviewWorkspace(string repoPath, IPullRequestHost host)
 		try
 		{
 			Store.Open(Path.GetFileName(RepoPath), number, headSha, baseSha);
+			viewedChangedSinceOpen.Clear();
 			await ApplyReReviewCarryOverAsync(ct);
 			await PinReviewHeadsAsync(ct);
 		}
@@ -547,6 +548,7 @@ public sealed class ReviewWorkspace(string repoPath, IPullRequestHost host)
 		{
 			LoadIssueUrlPrefixAsync(ct).HandleExceptions();
 			LoadReviewersAsync(number, ct).HandleExceptions();
+			SyncViewedWithHostAsync(number, headSha, files, ct).HandleExceptions();
 		}
 	}
 
@@ -1958,8 +1960,7 @@ public sealed class ReviewWorkspace(string repoPath, IPullRequestHost host)
 			return;
 		}
 		bool viewed = !Store.IsViewed(file.Path);
-		Store.SetViewed(file.Path, viewed);
-		ViewedChanged?.Invoke(file.Path, viewed);
+		MarkViewed(file.Path, viewed);
 		if (!viewed)
 			return;
 		// The end of what is being read: the last file of the list, or the last one of it that
@@ -2049,8 +2050,88 @@ public sealed class ReviewWorkspace(string repoPath, IPullRequestHost host)
 	{
 		if (Store.IsViewed(path) == viewed)
 			return;
+		MarkViewed(path, viewed);
+	}
+
+	void MarkViewed(string path, bool viewed)
+	{
 		Store.SetViewed(path, viewed);
 		ViewedChanged?.Invoke(path, viewed);
+		// Only the whole change's flags are the pull request's: a scope keeps its own, and a
+		// generated file is not in the pull request at all.
+		if (Scopes.InScope)
+			return;
+		viewedChangedSinceOpen.Add(path);
+		if (CurrentPr is { } pr && !Offline && !LocalHead
+			&& Files.FirstOrDefault(f => f.Path == path) is { IsGenerated: false })
+		{
+			QueueViewedPush(pr.Number, path, viewed);
+		}
+	}
+
+	/// <summary>Files ticked or unticked since the review was opened, which the host's answer
+	/// to <see cref="SyncViewedWithHostAsync"/> - asked at the open, and arriving after it -
+	/// must not overrule.</summary>
+	readonly HashSet<string> viewedChangedSinceOpen = new(StringComparer.Ordinal);
+
+	Task viewedPushes = Task.CompletedTask;
+
+	void QueueViewedPush(int number, string path, bool viewed)
+	{
+		viewedPushes = PushViewedAsync(viewedPushes, number, path, viewed);
+		viewedPushes.HandleExceptions();
+	}
+
+	/// <summary>One at a time, in the order they were made: a tick and its undo sent side by
+	/// side can reach the host the other way round and leave it showing the tick.</summary>
+	async Task PushViewedAsync(Task before, int number, string path, bool viewed)
+	{
+		// WhenAny rather than the task itself: one push that failed must not stop the rest.
+		await Task.WhenAny(before);
+		try
+		{
+			await Host.SetFileViewedAsync(number, path, viewed);
+		}
+		catch (ToolFailedException ex)
+		{
+			StatusMessage?.Invoke($"{path} is {(viewed ? "marked" : "unmarked")} viewed here, but {HostName} "
+				+ $"did not take it: {ExternalTool.Explain(ex)}");
+		}
+	}
+
+	/// <summary>
+	/// Brings the review's viewed flags and the host's per-file ticks together for the pull
+	/// request just opened: a file ticked on either side ends up ticked on both. The host's
+	/// ticks are of the whole change, so they are reconciled with its flags even when the
+	/// answer arrives after a scope was restored.
+	/// </summary>
+	async Task SyncViewedWithHostAsync(int number, string headSha, IReadOnlyList<FileDiff> files, CancellationToken ct)
+	{
+		IReadOnlySet<string>? onHost;
+		try
+		{
+			onHost = await Host.GetViewedFilesAsync(number, ct);
+		}
+		catch (ToolFailedException ex)
+		{
+			StatusMessage?.Invoke($"Could not read which files are marked viewed on {HostName}: {ExternalTool.Explain(ex)}");
+			return;
+		}
+		if (onHost is null || ct.IsCancellationRequested || CurrentPr?.Number != number || HeadSha != headSha)
+			return;
+		var (markHere, markOnHost) = ViewedSync.Merge(
+			files.Select(f => f.Path).Where(p => !viewedChangedSinceOpen.Contains(p)),
+			Store.IsViewedInReview, onHost);
+		foreach (string path in markHere)
+		{
+			Store.SetViewedInReview(path, true);
+			if (!Scopes.InScope)
+				ViewedChanged?.Invoke(path, true);
+		}
+		foreach (string path in markOnHost)
+			QueueViewedPush(number, path, true);
+		CliLog.Write("action", $"viewed files of PR #{number}: {onHost.Count} on {HostName}, "
+			+ $"{markHere.Count} taken from there, {markOnHost.Count} sent there");
 	}
 
 	#region Semantic navigation

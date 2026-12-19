@@ -469,6 +469,14 @@ public sealed class AzureDevOpsService(string repoPath, string org, string proje
 		return $"pull request {number} is ready for review";
 	}
 
+	/// <summary>The web UI's per-file "reviewed" tick is kept in a store with no public API,
+	/// neither in `az repos` nor in the REST surface `az devops invoke` reaches.</summary>
+	public Task<IReadOnlySet<string>?> GetViewedFilesAsync(int number, CancellationToken ct = default)
+		=> Task.FromResult<IReadOnlySet<string>?>(null);
+
+	public Task SetFileViewedAsync(int number, string path, bool viewed, CancellationToken ct = default)
+		=> Task.CompletedTask;
+
 	/// <summary>Azure DevOps has no server-side update-branch: the branch is rebased where it
 	/// is checked out and pushed.</summary>
 	public Task UpdateBranchAsync(int number, CancellationToken ct = default)

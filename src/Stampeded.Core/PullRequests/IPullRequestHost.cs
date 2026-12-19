@@ -52,6 +52,15 @@ public interface IPullRequestHost
 	/// such an API throws <see cref="Infra.RefusedException"/> saying so.</summary>
 	Task UpdateBranchAsync(int number, CancellationToken ct = default);
 
+	/// <summary>The files of the pull request the viewer has ticked off as viewed on the host,
+	/// by path at its head. A file changed since it was ticked is not among them. Null where
+	/// the host keeps no such thing the tool can read.</summary>
+	Task<IReadOnlySet<string>?> GetViewedFilesAsync(int number, CancellationToken ct = default);
+
+	/// <summary>Ticks a file off as viewed on the host, or takes the tick back. Does nothing
+	/// where <see cref="GetViewedFilesAsync"/> answers null.</summary>
+	Task SetFileViewedAsync(int number, string path, bool viewed, CancellationToken ct = default);
+
 	Task SubmitReviewAsync(int number, ReviewSubmission submission, CancellationToken ct = default);
 	Task ReplyToCommentAsync(int number, long commentId, string body, CancellationToken ct = default);
 

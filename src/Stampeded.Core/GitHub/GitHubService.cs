@@ -308,6 +308,76 @@ public sealed partial class GitHubService(string repoPath) : IPullRequestHost
 			throw new ToolFailedException("gh", result.ExitCode, result.StandardError + result.StandardOutput);
 	}
 
+	/// <summary>The files GitHub shows ticked as viewed for the gh login (GraphQL only; REST
+	/// does not expose it). DISMISSED is GitHub's word for a tick the file changed under, and
+	/// counts as not viewed.</summary>
+	public async Task<IReadOnlySet<string>?> GetViewedFilesAsync(int number, CancellationToken ct = default)
+	{
+		const string query = """
+			query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+			  repository(owner: $owner, name: $repo) {
+			    pullRequest(number: $number) {
+			      id
+			      files(first: 100, after: $after) {
+			        nodes { path viewerViewedState }
+			        pageInfo { hasNextPage endCursor }
+			      }
+			    }
+			  }
+			}
+			""";
+		var (owner, repo) = await GetOwnerRepoAsync(ct);
+		var viewed = new HashSet<string>(StringComparer.Ordinal);
+		string? after = null;
+		do
+		{
+			string output = await ExternalTool.RunAsync("gh",
+				["api", "graphql", "-f", $"query={query}", "-f", $"owner={owner}", "-f", $"repo={repo}",
+					"-F", $"number={number}", .. after is null ? Array.Empty<string>() : ["-f", $"after={after}"]],
+				repoPath, ct);
+			using var doc = JsonDocument.Parse(output);
+			var pr = doc.RootElement.GetProperty("data").GetProperty("repository").GetProperty("pullRequest");
+			if (pr.GetProperty("id").GetString() is { } id)
+				prNodeIds[number] = id;
+			var files = pr.GetProperty("files");
+			foreach (var node in files.GetProperty("nodes").EnumerateArray())
+			{
+				if (node.GetProperty("viewerViewedState").GetString() == "VIEWED"
+					&& node.GetProperty("path").GetString() is { } path)
+				{
+					viewed.Add(path);
+				}
+			}
+			var page = files.GetProperty("pageInfo");
+			after = page.GetProperty("hasNextPage").GetBoolean() ? page.GetProperty("endCursor").GetString() : null;
+		}
+		while (after is not null);
+		return viewed;
+	}
+
+	public async Task SetFileViewedAsync(int number, string path, bool viewed, CancellationToken ct = default)
+	{
+		string mutation = viewed
+			? "mutation($id: ID!, $path: String!) { markFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId } }"
+			: "mutation($id: ID!, $path: String!) { unmarkFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId } }";
+		string id = await PrNodeIdAsync(number, ct);
+		await ExternalTool.RunAsync("gh",
+			["api", "graphql", "-f", $"query={mutation}", "-f", $"id={id}", "-f", $"path={path}"], repoPath, ct);
+	}
+
+	/// <summary>The GraphQL id the viewed mutations take instead of a number; it never changes
+	/// for a pull request, so it is asked once.</summary>
+	async Task<string> PrNodeIdAsync(int number, CancellationToken ct)
+	{
+		if (prNodeIds.TryGetValue(number, out string? known))
+			return known;
+		string id = (await ExternalTool.RunAsync("gh",
+			["pr", "view", number.ToString(), "--json", "id", "--jq", ".id"], repoPath, ct)).Trim();
+		return prNodeIds[number] = id;
+	}
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> prNodeIds = new();
+
 	(string Owner, string Repo)? ownerRepo;
 
 	/// <summary>Where an issue number of this repository points, or null when the repository

@@ -203,12 +203,29 @@ public sealed class ReviewStateStore
 	{
 		if (current is null)
 			return;
-		current.Viewed[path] = viewed;
+		current = WithViewed(current, path, viewed);
+		Save();
+	}
+
+	/// <summary>The whole change's flag, whatever scope is on. The pull-request host keeps one
+	/// tick per file of the whole change, so that is the flag it is reconciled with.</summary>
+	public bool IsViewedInReview(string path)
+		=> Review?.Viewed.GetValueOrDefault(path) ?? false;
+
+	public void SetViewedInReview(string path, bool viewed)
+	{
+		if (Review is not { } review)
+			return;
+		SetReview(WithViewed(review, path, viewed));
+		SaveReview();
+	}
+
+	static ReviewStateFile WithViewed(ReviewStateFile state, string path, bool viewed)
+	{
+		state.Viewed[path] = viewed;
 		// Ticking a file off is the act that makes this head a pass. Unticking is not: it says
 		// the reader wants to look again, not that they never did.
-		if (viewed)
-			current = current with { MarkedHead = current.HeadSha, MarkedBase = current.BaseSha };
-		Save();
+		return viewed ? state with { MarkedHead = state.HeadSha, MarkedBase = state.BaseSha } : state;
 	}
 
 	/// <summary>Records that a review was submitted at the head being read, so a later pass can

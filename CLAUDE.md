@@ -96,7 +96,9 @@ comes from `HostName`.
 
 Not on Azure DevOps, and refused with a reason rather than hidden: pull requests from forks,
 line totals and check state in the pull-request list (a call per row), and the server-side
-branch update, for which there is no API. A ```suggestion``` block is GitHub's alone, and posts
+branch update, for which there is no API. The per-file viewed tick is kept in step with GitHub's
+(a tick on either side wins when a review opens; every tick after is sent) and stays local on
+Azure DevOps, whose equivalent has no public API. A ```suggestion``` block is GitHub's alone, and posts
 as a plain code block elsewhere.
 
 ## Semantics come from a provider, not from Roslyn
